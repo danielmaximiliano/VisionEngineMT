@@ -1,0 +1,33 @@
+# VisionEngineMT
+inc=yes
+head=native
+
+# Rutas
+libpaths=.\Lib
+incpaths=.\Include
+incpaths=.\Source
+
+# Includes de HMG (miniGUI)
+incpaths=C:\Workspace\include
+
+# Librería principal
+libs=visionenginemt
+
+# C++
+libs=stdc++
+
+# Media Foundation (correcto)
+libs=mfplat
+libs=mfreadwrite
+libs=mfuuid
+
+# Base COM
+libs=ole32
+libs=uuid
+libs=mfcore
+
+# Video / render
+libs=gdi32
+
+# ZXing (libZXing.a generado por Source\BuildZXing.bat)
+libs=ZXing

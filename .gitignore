@@ -1,0 +1,25 @@
+# artifacts de build / sesión (el .exe y las .a ya los cubre el
+# .gitignore de la raiz: *.exe, *.a, *.dll, *.log, *.bak, lib/)
+.hbmk/
+
+# copia de respaldo vieja del motor
+*.Funcional
+
+# zbar + iconv: obsoletos tras migrar el decoder a ZXing (2026-09-03).
+# El .hbc ya no los enlaza. Conservados en disco, no commitear.
+Include/zbar/
+Include/zbar.h
+Include/iconv.h
+Include/libcharset.h
+
+# Este arbol ahora es repo propio (2026-10-12): las lineas de arriba decian
+# "el .gitignore de la raiz de Workspace ya cubre *.exe/*.a/...", y aca no hay
+# raiz que las cubra, asi que se repiten. Los binarios se regeneran con los
+# 3 pasos de README -> "Compilar este proyecto desde cero".
+*.exe
+*.a
+*.o
+*.obj
+*.dll
+*.log
+*.bak

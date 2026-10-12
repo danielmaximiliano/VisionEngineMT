@@ -1,0 +1,155 @@
+DEFINE WINDOW VisionEngine AT 23 , 235 WIDTH 700 HEIGHT 788 VIRTUAL WIDTH Nil VIRTUAL HEIGHT Nil TITLE "VisionEngine MT" ICON NIL  CURSOR NIL ON INIT Nil ON RELEASE Nil ON INTERACTIVECLOSE Nil ON MOUSECLICK Nil ON MOUSEDRAG Nil ON MOUSEMOVE Nil ON SIZE Nil ON MAXIMIZE Nil ON MINIMIZE Nil ON PAINT Nil BACKCOLOR Nil NOTIFYICON NIL NOTIFYTOOLTIP NIL ON NOTIFYCLICK Nil ON GOTFOCUS Nil ON LOSTFOCUS Nil ON SCROLLUP Nil ON SCROLLDOWN Nil ON SCROLLLEFT Nil ON SCROLLRIGHT Nil ON HSCROLLBOX Nil ON VSCROLLBOX Nil
+
+    DEFINE IMAGE Image_1
+        ROW    15
+        COL    10
+        WIDTH  640
+        HEIGHT 480
+        FONTNAME "Arial"
+        FONTSIZE 9
+        FONTBOLD .F.
+        FONTITALIC .F.
+        FONTUNDERLINE .F.
+        FONTSTRIKEOUT .F.
+        FONTCOLOR Nil
+        BACKCOLOR Nil
+        TOOLTIP ""
+        VISIBLE .T.
+        ENABLED .T.
+        TABSTOP .T.
+        HELPID 0
+        BREAK .F.
+        PICTURE ""
+        STRETCH .F.
+        TRANSPARENT .F.
+        BACKGROUNDCOLOR Nil
+        ADJUSTIMAGE .F.
+        TRANSPARENTCOLOR Nil
+    END IMAGE
+
+    DEFINE COMBOBOX Combo_1
+        ROW    545
+        COL    10
+        WIDTH  130
+        HEIGHT 25
+        VALUE 0
+        ITEMS { "" }
+        FONTNAME "Arial"
+        FONTSIZE 9
+        FONTBOLD .F.
+        FONTITALIC .F.
+        FONTUNDERLINE .F.
+        FONTSTRIKEOUT .F.
+        TOOLTIP ""
+        ITEMSOURCE ""
+        VALUESOURCE ""
+        HELPID 0
+        SORT .F.
+        TABSTOP .T.
+        DISPLAYEDIT .F.
+        BREAK .F.
+        GRIPPERTEXT ""
+        IMAGE { "Page 1", "Page 2" }
+        DROPPEDWIDTH 0
+        ENABLED .T.
+        VISIBLE .T.
+    END COMBOBOX
+
+    DEFINE CHECKBOX Check_1
+        ROW    545
+        COL    190
+        WIDTH  100
+        HEIGHT 30
+        VALUE .F.
+        CAPTION "Check_1"
+        FONTNAME "Arial"
+        FONTSIZE 9
+        FONTBOLD .F.
+        FONTITALIC .F.
+        FONTUNDERLINE .F.
+        FONTSTRIKEOUT .F.
+        TOOLTIP ""
+        BACKCOLOR Nil
+        FONTCOLOR Nil
+        TRANSPARENT .F.
+        FIELD ""
+        HELPID 0
+        TABSTOP .T.
+        ENABLED .T.
+        VISIBLE .T.
+    END CHECKBOX
+
+    DEFINE BUTTON Button_1
+        ROW    550
+        COL    435
+        WIDTH  100
+        HEIGHT 30
+        CAPTION "Button_1"
+        ACTION Nil
+        FONTNAME "Arial"
+        FONTSIZE 9
+        FONTBOLD .F.
+        FONTITALIC .F.
+        FONTUNDERLINE .F.
+        FONTSTRIKEOUT .F.
+        TOOLTIP ""
+        PICTURE "Nil"
+        FLAT .F.
+        TABSTOP .T.
+        HELPID 0
+        TRANSPARENT .F.
+        PICTALIGNMENT "TOP"
+        MULTILINE .F.
+        ENABLED .T.
+        VISIBLE .T.
+    END BUTTON
+
+    DEFINE GRID Grid_1
+        ROW    605
+        COL    15
+        WIDTH  120
+        HEIGHT 120
+        FONTNAME "Arial"
+        FONTSIZE 9
+        FONTBOLD .F.
+        FONTITALIC .F.
+        FONTUNDERLINE .F.
+        FONTSTRIKEOUT .F.
+        FONTCOLOR Nil
+        BACKCOLOR Nil
+        TOOLTIP ""
+        VISIBLE .T.
+        ENABLED .T.
+        TABSTOP .T.
+        HELPID 0
+        BREAK .F.
+        ROWSOURCE "Nil"
+        COLUMNFIELDS { "Page 1", "Page 2" }
+        ALLOWAPPEND .F.
+        BUFFERED .F.
+        DYNAMICDISPLAY { "Page 1", "Page 2" }
+        COLUMNWHEN { "Page 1", "Page 2" }
+        DYNAMICBACKCOLOR { "Page 1", "Page 2" }
+        DYNAMICFORECOLOR { "Page 1", "Page 2" }
+        VALUE 0
+        ITEMCOUNT 0
+        HEADERIMAGES { "Page 1", "Page 2" }
+        VIRTUAL .F.
+        WIDTHS { 120 }
+        MULTISELECT .F.
+        NOLINES .F.
+        IMAGE { "Page 1", "Page 2" }
+        JUSTIFY { 0 }
+        ALLOWEDIT .F.
+        COLUMNCONTROLS { "Page 1", "Page 2" }
+        COLUMNVALID { "Page 1", "Page 2" }
+        HEADERS { "" }
+        SHOWHEADERS .T.
+        CELLNAVIGATION .F.
+        ITEMS { "" }
+        LOCKCOLUMNS 0
+    END GRID
+
+    DEFINE TIMER Timer_1 INTERVAL 1000 ACTION Nil
+
+END WINDOW

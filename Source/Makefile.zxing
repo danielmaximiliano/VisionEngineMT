@@ -1,0 +1,63 @@
+# Makefile.zxing -- build paralelo del core de zxing-cpp 3.x con mingw32-make
+# (sin cmake). Lo invoca Source\BuildZXing.bat desde la raiz del proyecto:
+#
+#   mingw32-make -j4 -f Source\Makefile.zxing \
+#       SRCDIR=../SourceZXing/zxing-cpp/core/src \
+#       OBJDIR=../SourceZXing/zxing-obj \
+#       LIBDIR=Lib
+#
+# Notas:
+# - rutas relativas a la raiz del proyecto (sin letra de unidad: make las
+#   confundiria con targets). Sin espacios en el camino. El fuente de
+#   zxing-cpp esta FUERA del proyecto, en la carpeta hermana SourceZXing\.
+# - Todos los .cpp van a -O2. La excepcion que habia (-O1 solo en
+#   pdf417/PDFEncoder.cpp, por un ICE de GCC 13.1 en fold-const.cc) se quito:
+#   con el g++ 16.1.0 de C:\hmg.3.6 ese archivo compila limpio a -O2.
+# - SHELL forzado a cmd.exe para que las recetas no dependan de si hay
+#   un sh.exe en el PATH.
+
+SHELL := cmd.exe
+
+SRCDIR ?= ../SourceZXing/zxing-cpp/core/src
+OBJDIR ?= ../SourceZXing/zxing-obj
+LIBDIR ?= Lib
+
+CXX       := g++
+CC        := gcc
+CXXFLAGS  := -O2 -std=c++20 -DZXING_INTERNAL -I$(SRCDIR)
+CFLAGS    := -O2 -I$(SRCDIR)
+
+# glob recursivo sin depender de $(shell) (que cambia segun haya sh.exe o no)
+rwildcard = $(foreach d,$(wildcard $1*),$(call rwildcard,$d/,$2) $(filter $(subst *,%,$2),$d))
+
+CPPS  := $(call rwildcard,$(SRCDIR)/,*.cpp)
+ZUECI := $(SRCDIR)/libzueci/zueci.c
+
+# NOTA: libzint (core/src/libzint) se EXCLUYE: sus .c son wrappers hacia
+# el submodule zint/backend (no incluido en el clone) y solo aporta el
+# ESCRITOR de simbologias exoticas. El lector no lo necesita y el
+# escritor interno (MultiFormatWriter/CreateBarcode) cubre QR/DM/PDF417/
+# Aztec/1D. Si algun dia hace falta: git submodule update --init.
+
+OBJS := $(CPPS:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o) \
+        $(OBJDIR)/libzueci/zueci.o
+
+.PHONY: all clean
+all: $(LIBDIR)/libZXing.a
+
+clean:
+	if exist $(OBJDIR) rmdir /s /q $(OBJDIR)
+	if exist $(LIBDIR)/libZXing.a del /q $(LIBDIR)/libZXing.a
+
+$(LIBDIR)/libZXing.a: $(OBJS)
+	ar rcs $@ $^
+
+# cmd no acepta / en mkdir; convertir a \ . El exit 0 tolera "ya existe"
+# (con -j, dos recetas pueden crear el mismo dir a la vez).
+$(OBJDIR)/%.o: $(SRCDIR)/%.cpp
+	@mkdir $(subst /,\,$(@D)) 2>nul & exit 0
+	$(CXX) -c $(CXXFLAGS) -o $@ $<
+
+$(OBJDIR)/libzueci/zueci.o: $(SRCDIR)/libzueci/zueci.c
+	@mkdir $(subst /,\,$(@D)) 2>nul & exit 0
+	$(CC) -c $(CFLAGS) -o $@ $<
