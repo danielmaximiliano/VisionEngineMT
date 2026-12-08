@@ -195,7 +195,17 @@ Se llaman desde Harbour sin declarar nada extra; vienen con la librería.
 | `VISION_SETDEBUG(0/1)` | Guardar un frame por segundo | nada |
 | `VISION_GETSTATS()` | Los contadores del pie de ventana | texto |
 | `VISION_GETLOG()` | El log interno del motor (`vision.log`) | texto |
-| `VISION_SETFRAME(ptr, len)` | Está declarada pero **vacía** en el motor: hoy no hace nada | nada |
+| `VISION_GETCAMERAINFO()` | Formato efectivo `ANCHOxALTO\|FORMATO\|FPS\|STRIDE` o `NO CAMERA` | texto |
+| `VISION_GETCAMERAFORMATS()` | Lista de formatos nativos separados por `;` | texto |
+| `VISION_SETCAMERAFORMAT(descriptor)` | Aplica un formato de cámara y reinicia los hilos de forma segura | `1` aplicado, `0` sin cámara, `-1` inválido, `-2` no disponible, `-3` rechazado/restaurado, `-4` no se pudieron detener los hilos |
+| `VISION_SETFRAME(ptr, len)` | Entrega un buffer externo de frame | nada |
+
+### Configuración de cámara
+
+La aplicación incluye el diálogo **Setting**. Consulta `VISION_GETCAMERAINFO()` y
+`VISION_GETCAMERAFORMATS()`, permite seleccionar resolución/formato/FPS y aplica el descriptor
+con `VISION_SETCAMERAFORMAT()`. Si la cámara rechaza el cambio, el motor restaura el formato
+anterior. El checkbox **Debug** controla `VISION_SETDEBUG()`.
 
 Detalle importante sobre `VISION_HASNEWQR()`: es un **slot único**. Si hay un código nuevo y no
 lo tomás, el siguiente lo pisa y se pierde una lectura. Por eso el ejemplo lo consulta en un
