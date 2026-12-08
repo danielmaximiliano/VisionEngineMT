@@ -1,3 +1,4 @@
 VisionEngine     ICON     Resource\qr-code.ico
-Save                  BMP       Resource\save.bmp
-decode             BMP        Resource\decode.bmp
+Save                  BITMAP          Resource\save.bmp
+Decode             BITMAP           Resource\decode.bmp
+Settings             BITMAP        Resource\settings.bmp

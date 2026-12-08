@@ -3,7 +3,7 @@ setlocal
 REM ============================================================
 REM BuildZXing.bat
 REM Compila el nucleo de zxing-cpp (lectura Y escritura) con el
-REM g++ de C:\hmg.3.6\mingw64 (sin cmake) y genera Lib\libZXing.a +
+REM g++ de e:\hmg5\mingw64 (sin cmake) y genera Lib\libZXing.a +
 REM Include\ZXing (headers) para VisionEngineMT.
 REM
 REM Build paralelo via mingw32-make -j (Source\Makefile.zxing).
@@ -13,7 +13,7 @@ REM C:\Temp\SourceZXing (antes estaba en <proyecto>\Temp). Requiere:
 REM   git clone --depth 1 https://github.com/zxing-cpp/zxing-cpp C:\Temp\SourceZXing\zxing-cpp
 REM ============================================================
 
-set MINGW=C:\hmg.3.6\mingw64\bin
+set MINGW=e:\hmg5\mingw64\bin
 set PATH=%MINGW%;%PATH%
 
 REM Raiz del proyecto: la carpeta que contiene Source\, Include\ y Lib\

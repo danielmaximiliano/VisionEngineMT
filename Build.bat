@@ -9,7 +9,7 @@ REM ============================================================
 
 cd /d "%~dp0"
 
-set HMGPATH=C:\hmg.3.6\
+set HMGPATH=e:\hmg5\
 set PATH=%HMGPATH%harbour64\bin;%HMGPATH%mingw64\bin;%PATH%
 
 REM Recursos: mismo esquema que build64.bat de HMG (hmg64.hbc espera

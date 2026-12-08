@@ -1,9 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set MINGW=C:\hmg.3.6\mingw64\bin
+set MINGW=e:\hmg5\mingw64\bin
 set PATH=%MINGW%;%PATH%
-set HB_INC=C:\hmg.3.6\harbour64\include
+set HB_INC=e:\hmg5\harbour64\include
 set ZXING_INC=..\Include\ZXing
 set OUT=..\Lib
 

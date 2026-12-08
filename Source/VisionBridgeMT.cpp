@@ -75,3 +75,18 @@ HB_FUNC(VISION_SETPREVIEWWINDOW)
 {
   Vision_SetPreviewWindow((HWND)(HB_PTRUINT)hb_parnll(1));
 }
+
+HB_FUNC(VISION_GETCAMERAINFO)
+{
+    hb_retc(Vision_GetCameraInfo());
+}
+
+HB_FUNC(VISION_GETCAMERAFORMATS)
+{
+    hb_retc(Vision_GetCameraFormats());
+}
+
+HB_FUNC(VISION_SETCAMERAFORMAT)
+{
+    hb_retni(Vision_SetCameraFormat(hb_parc(1)));
+}

@@ -30,6 +30,17 @@ int  Vision_DecodeFile(const char* path);
 void Vision_Stop();
 
 // ============================
+// CAMERA FORMAT
+// ============================
+// Formato efectivo: "ANCHOxALTO|FORMATO|FPS|STRIDE" ("NO CAMERA" si no hay)
+const char* Vision_GetCameraInfo();
+// Formatos nativos separados por ';' (cada uno sirve para SetCameraFormat)
+const char* Vision_GetCameraFormats();
+// 1 ok, 0 sin camara, -1 descriptor invalido, -2 no existe en la camara,
+// -3 la camara lo rechazo (se restauro el anterior), -4 threads no pararon
+int  Vision_SetCameraFormat(const char* descriptor);
+
+// ============================
 // INPUT / OUTPUT
 // ============================
 void Vision_SetFrame(unsigned char*, int);

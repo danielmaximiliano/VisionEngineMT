@@ -1,15 +1,42 @@
 # VisionEngineMT.ws
 
-Proyecto ZXing autonomo (captura Media Foundation + decodificacion zxing-cpp) para Harbour/HMG.
+Workspace knowledge file for a safe imported copy of a legacy Harbour/HMG project.
 
 - Project file: VisionEngineMT.hbp
-- Raiz del proyecto: C:\Temp\zxing
-- Origenes: copiado de C:\WorkSpace\examples\ModernFlyout.z.ai\Examples\VisionEngineMT
-  (puerto zbar->ZXing hecho alli el 2026-09-03) y de C:\Temp\VisionEngine (rama zbar).
-- Reformas aplicadas al llegar: mascara ampliada QR|DataMatrix|Aztec|PDF417|EAN13|Code128
-  y fix del indice de doble buffer. Ver Docs\Documentacion-Tecnica.md.
-- El bloque [WorkspaceBuildKnowledge] de abajo es historia heredada del arbol de origen:
-  ese build (2026-09-08) corresponde al exe viejo, no a este proyecto.
+- Original path: C:\Proyectos\Zxing\VisionEngineMT.hbp
+- Preserved in Sample Legacy. The original project is not modified.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -22,10 +49,10 @@ Proyecto ZXing autonomo (captura Media Foundation + decodificacion zxing-cpp) pa
 
 [WorkspaceBuildKnowledge:Begin]
 [BuildSession]
-Id=20260908-025951-212655650391033
-Target=C:\WorkSpace\examples\ModernFlyout.z.ai\Examples\VisionEngineMT\VisionEngineMT.hbp
+Id=20261208-020755-212663509675323
+Target=E:\Proyectos\Zxing\VisionEngineMT.hbp
 ExitCode=0
-RawLog=C:\WorkSpace\logs\build\20260908-025951-212655650391033\raw.log
+RawLog=E:\WorkSpace\logs\build\20261208-020755-212663509675323\raw.log
 IssueCount=0
 Errors=0
 Warnings=0

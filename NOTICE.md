@@ -28,19 +28,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-> **De donde salio ese nombre:** no hay ninguna linea de copyright propia en los fuentes ni en
-> el `.rc` (`grep -rI "opyright" Source Resource`: **0** lineas; las unicas coincidencias del
-> arbol son los headers de terceros en `Include\` y las heredades de zbar en `Docs\`). Las
-> unicas huellas de autor del equipo: `git config --global user.name`, que dice
-> `DanielMaximiliano`, y la insignia horneada en la imagen de bienvenida `Image\ZXing.png`
-> ("DaNiElMaXiMiLiAno"). De ahi se escribio "Daniel Maximiliano". Si el titular legal es otro
-> (un apellido completo o una razon social), hay que corregirlo aca. El `LICENSE.md` **no** se
-> toca: es el texto canonico Apache-2.0 copia literal del upstream (`cmp` da identico) y su
-> apendice lleva la plantilla `{yyyy} {name of copyright owner}` a proposito, como instruccion
-> para quien licencia *sus* archivos.
-
-## Componentes de terceros
-
 ### zxing-cpp — Apache-2.0
 
 La libreria que decodifica y genera los codigos. Se compila a `Lib\libZXing.a` desde
@@ -96,10 +83,3 @@ proyecto **no re-licencia**: Harbour y HMG 3.6 (`C:\hmg.3.6`, incluir sus licenc
 repartis el exe), el runtime de MinGW/GCC (`C:\hmg.3.6\mingw64\licenses`) y el SDK de
 Windows (Media Foundation: `mfplat`, `mfreadwrite`, `mfuuid`, `mfcore`).
 
-## Historial de este archivo
-
-El 2026-10-12 se reemplazo el `LICENSE.md` que habia, que era el texto **LGPL-2.1 del
-paquete zbar** (el motor anterior) y seguia con el placeholder `Copyright (C) year name of
-author` sin rellenar. Ese texto viejo quedo guardado en `Docs\zbar-LICENSE-LGPL21.md`.
-LGPL-2.1 era incompatible con el zxing-cpp Apache-2.0 enlazado estatico; por eso se cambio.
-Detalle tecnico en `Docs\Documentacion-Tecnica.md`.

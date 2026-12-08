@@ -64,11 +64,11 @@ Lib\libZXing.a                 <- la librería ya compilada
 Lib\libvisionenginemt.a        <- motor + puente ya compilados
 ```
 
-Si preferís compilarlos vos, están los tres scripts de la sección 3.
+Si se preferí compilar, están los tres scripts de la sección 3.
 
 ### Paso 2 — decirle al compilador
 
-En tu `.hbc` (o con flags sueltos de `hbmk2`):
+En  `.hbc` (o con flags sueltos de `hbmk2`):
 
 ```
 libpaths=.\Lib
@@ -156,7 +156,7 @@ LOCAL nRet := VISION_DECODEFILE( "C:\ruta\codigo.png" )
 
 ## 3. Compilar este proyecto desde cero
 
-Necesitás el toolchain de **HMG 3.6** (`C:\hmg.3.6`: Harbour x64 + GCC + `hbmk2`).
+Necesitás el toolchain de **HMG 3.7** (`C:\hmg.3.7`: Harbour x64 + GCC + `hbmk2`).
 En orden, desde la raíz:
 
 ```

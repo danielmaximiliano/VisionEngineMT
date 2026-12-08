@@ -7,9 +7,6 @@ libpaths=.\Lib
 incpaths=.\Include
 incpaths=.\Source
 
-# Includes de HMG (miniGUI)
-incpaths=C:\Workspace\include
-
 # Librería principal
 libs=visionenginemt
 

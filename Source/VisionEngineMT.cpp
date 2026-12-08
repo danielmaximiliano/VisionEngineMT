@@ -3,11 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <math.h>
+#include <vector>
+#include <string>
 
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfobjects.h>
 #include <mfreadwrite.h>
+#include <mferror.h>
 
 #include "ReadBarcode.h"
 #include "VisionEngineMT.h"
@@ -36,15 +41,21 @@ inline unsigned char clamp(int v)
     return (unsigned char)v;
 }
 
-void SaveFrameBMP(const char* filename, unsigned char* data, int width, int height)
+// Guarda un BMP 24 bits top-down. `stride` es el tamano de fila en bytes
+// (multiplo de 4, como exige BMP). Devuelve 1 si escribio el archivo.
+static int SaveFrameBMP(const char* filename, const unsigned char* data,
+                        int width, int height, int stride)
 {
+    if(!filename || !data || width <= 0 || height <= 0 || stride < width * 3)
+        return 0;
+
     FILE* f = fopen(filename, "wb");
-    if(!f) return;
+    if(!f) return 0;
 
     BITMAPFILEHEADER bfh;
     BITMAPINFOHEADER bih;
 
-    int size = width * height * 3;
+    const size_t size = (size_t)stride * (size_t)height;
 
     memset(&bfh, 0, sizeof(bfh));
     memset(&bih, 0, sizeof(bih));
@@ -55,28 +66,34 @@ void SaveFrameBMP(const char* filename, unsigned char* data, int width, int heig
     bih.biPlanes = 1;
     bih.biBitCount = 24;
     bih.biCompression = BI_RGB;
-    bih.biSizeImage = size;
+    bih.biSizeImage = (DWORD)size;
 
     bfh.bfType = 0x4D42; // "BM"
     bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-    bfh.bfSize = bfh.bfOffBits + size;
+    bfh.bfSize = (DWORD)(bfh.bfOffBits + size);
 
-    fwrite(&bfh, sizeof(bfh), 1, f);
-    fwrite(&bih, sizeof(bih), 1, f);
-    fwrite(data, size, 1, f);
+    int ok = 1;
+    if(fwrite(&bfh, sizeof(bfh), 1, f) != 1) ok = 0;
+    if(ok && fwrite(&bih, sizeof(bih), 1, f) != 1) ok = 0;
+    if(ok && fwrite(data, 1, size, f) != size) ok = 0;
 
     fclose(f);
+    return ok;
+}
+
+// beep sin fuga de handle
+static void StartBeep(void)
+{
+    uintptr_t h = _beginthreadex(NULL, 0, BeepThread, NULL, 0, NULL);
+    if(h) CloseHandle((HANDLE)h);
 }
 
 // ======================================================
 // GLOBAL
 // ======================================================
-static volatile LONG g_frameIndex = 0;
-
 static int g_visionState = VISION_STATE_STOPPED;
 
 static int g_debugMode = 0;
-static unsigned char g_lastFrameRGB[640 * 480 * 3];
 static int g_hasSnapshot = 0;
 
 static float g_smoothX = 0;
@@ -89,9 +106,6 @@ static DWORD g_lastScanTime = 0;
 static char  g_lastScanCode[256] = {0};
 
 static HDC g_hdc = NULL;
-static BITMAPINFO g_bmi;
-
-static unsigned char g_rgbBuffer[640 * 480 * 3];
 
 static char g_logBuffer[8192] = {0};
 
@@ -119,13 +133,46 @@ static void EnsureCS(void)
 
 static HWND g_hPreview = NULL;
 
-static unsigned char g_frameA[640 * 480];
-static unsigned char g_frameB[640 * 480];
+// ---------- captura configurable (buffers dinamicos) ----------
+// Limite de seguridad para ancho/alto. Todo tamano se valida con CalcSizes()
+// ANTES de reservar memoria.
+#define VISION_MAX_W 3840
+#define VISION_MAX_H 2160
 
-static int g_useA = 1;
+struct CaptureFormat
+{
+    UINT32 width;
+    UINT32 height;
+    UINT32 fpsNumerator;
+    UINT32 fpsDenominator;
+    GUID   subtype;
+    char   subtypeName[16];
+    LONG   stride;          // con signo: negativo = imagen bottom-up
+};
+
+struct FrameBuffer
+{
+    std::vector<unsigned char> gray;   // width*height, 8 bit (para ZXing)
+    std::vector<unsigned char> rgb;    // BGR 24 bits, filas de rgbStride bytes
+    UINT32 width;
+    UINT32 height;
+    UINT32 rgbStride;                  // multiplo de 4 (exigencia de DIB/BMP)
+    LONG   stride;                     // stride de origen
+};
+
+struct NativeFmt
+{
+    UINT32 w, h, fpsN, fpsD;
+    GUID   subtype;
+};
+
+// Todo lo siguiente se toca SOLO bajo g_csFrame.
+static CaptureFormat g_captureFormat;          // formato EFECTIVO negociado
+static FrameBuffer   g_latest;                 // ultimo frame publicado
+static std::vector<NativeFmt> g_native;        // formatos nativos (cache de Init)
+static std::string   g_formatsText;            // lo mismo en texto, separado por ';'
+
 static volatile LONG g_frameReady = 0;
-
-static int g_frameSize = 640 * 480;
 
 static int  g_hasNewCode = 0;
 static char g_lastCode[256] = {0};
@@ -192,6 +239,302 @@ void Log(const char* msg)
 unsigned int __stdcall FrameThread(void*);
 
 unsigned int __stdcall DecodeThread(void*);
+
+// ======================================================
+// FORMAT HELPERS
+// ======================================================
+
+static void LogHR(const char* step, HRESULT hr);
+
+static bool CalcSizes(UINT32 w, UINT32 h, size_t* pixels, size_t* rgbBytes)
+{
+    if(w == 0 || h == 0 || w > VISION_MAX_W || h > VISION_MAX_H)
+        return false;
+
+    const size_t px = (size_t)w * (size_t)h;
+    if(px > SIZE_MAX / 4)               // holgura para stride*3 + padding
+        return false;
+
+    const size_t rowBytes = (((size_t)w * 3) + 3) & ~(size_t)3;
+    if(rowBytes > SIZE_MAX / h)
+        return false;
+
+    if(pixels)   *pixels   = px;
+    if(rgbBytes) *rgbBytes = rowBytes * (size_t)h;
+    return true;
+}
+
+static void SubtypeName(const GUID& g, char* out, size_t cap)
+{
+    if(IsEqualGUID(g, MFVideoFormat_YUY2))       snprintf(out, cap, "YUY2");
+    else if(IsEqualGUID(g, MFVideoFormat_NV12))  snprintf(out, cap, "NV12");
+    else if(IsEqualGUID(g, MFVideoFormat_MJPG))  snprintf(out, cap, "MJPG");
+    else if(IsEqualGUID(g, MFVideoFormat_RGB24)) snprintf(out, cap, "RGB24");
+    else if(IsEqualGUID(g, MFVideoFormat_RGB32)) snprintf(out, cap, "RGB32");
+    else
+    {
+        // FOURCC si es imprimible, si no el Data1 en hex
+        char c[5];
+        c[0] = (char)( g.Data1        & 0xFF);
+        c[1] = (char)((g.Data1 >> 8)  & 0xFF);
+        c[2] = (char)((g.Data1 >> 16) & 0xFF);
+        c[3] = (char)((g.Data1 >> 24) & 0xFF);
+        c[4] = 0;
+        bool ok = true;
+        for(int i = 0; i < 4; i++)
+            if(c[i] < 32 || c[i] > 126 || c[i] == '|' || c[i] == ';') ok = false;
+        if(ok) snprintf(out, cap, "%s", c);
+        else   snprintf(out, cap, "F%08lX", (unsigned long)g.Data1);
+    }
+}
+
+static double FpsOf(UINT32 n, UINT32 d)
+{
+    return d ? (double)n / (double)d : 0.0;
+}
+
+static void FormatDesc(char* out, size_t cap, UINT32 w, UINT32 h,
+                       const char* name, UINT32 fn, UINT32 fd, LONG stride)
+{
+    snprintf(out, cap, "%ux%u|%s|%.2f|%ld",
+             (unsigned)w, (unsigned)h, name, FpsOf(fn, fd), (long)stride);
+}
+
+// Lee el tipo de medio ACTUAL del reader (el efectivo, no el pedido).
+static bool ReadEffectiveFormat(IMFSourceReader* reader, CaptureFormat* out)
+{
+    if(!reader || !out) return false;
+
+    IMFMediaType* t = NULL;
+    HRESULT hr = reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &t);
+    if(FAILED(hr) || !t)
+    {
+        LogHR("GetCurrentMediaType", hr);
+        return false;
+    }
+
+    CaptureFormat f;
+    ZeroMemory(&f, sizeof(f));
+
+    UINT64 sz = 0, fr = 0;
+    bool ok = SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &f.subtype)) &&
+              SUCCEEDED(t->GetUINT64(MF_MT_FRAME_SIZE, &sz));
+
+    if(ok)
+    {
+        f.width  = (UINT32)(sz >> 32);
+        f.height = (UINT32)(sz & 0xFFFFFFFFu);
+
+        if(SUCCEEDED(t->GetUINT64(MF_MT_FRAME_RATE, &fr)))
+        {
+            f.fpsNumerator   = (UINT32)(fr >> 32);
+            f.fpsDenominator = (UINT32)(fr & 0xFFFFFFFFu);
+        }
+
+        UINT32 s = 0;
+        if(SUCCEEDED(t->GetUINT32(MF_MT_DEFAULT_STRIDE, &s)))
+            f.stride = (LONG)s;
+        else if(IsEqualGUID(f.subtype, MFVideoFormat_YUY2))
+            f.stride = (LONG)(f.width * 2);
+        else if(IsEqualGUID(f.subtype, MFVideoFormat_NV12))
+            f.stride = (LONG)f.width;
+        else
+            f.stride = 0;
+
+        SubtypeName(f.subtype, f.subtypeName, sizeof(f.subtypeName));
+    }
+
+    t->Release();
+
+    if(!ok || !CalcSizes(f.width, f.height, NULL, NULL))
+    {
+        Log("Formato efectivo invalido o fuera de limite (max 3840x2160)");
+        return false;
+    }
+
+    *out = f;
+    return true;
+}
+
+// Enumera los tipos nativos del dispositivo. Se llama ANTES de arrancar los
+// threads (en InitCamera), asi no corre en paralelo con ReadSample.
+static void BuildNativeCache(IMFSourceReader* reader)
+{
+    std::vector<NativeFmt> list;
+    std::string text;
+
+    for(DWORD i = 0; i < 512; i++)
+    {
+        IMFMediaType* t = NULL;
+        HRESULT hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, &t);
+        if(hr == MF_E_NO_MORE_TYPES || FAILED(hr) || !t)
+            break;
+
+        NativeFmt n;
+        ZeroMemory(&n, sizeof(n));
+        UINT64 sz = 0, fr = 0;
+
+        if(SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &n.subtype)) &&
+           SUCCEEDED(t->GetUINT64(MF_MT_FRAME_SIZE, &sz)))
+        {
+            n.w = (UINT32)(sz >> 32);
+            n.h = (UINT32)(sz & 0xFFFFFFFFu);
+            if(SUCCEEDED(t->GetUINT64(MF_MT_FRAME_RATE, &fr)))
+            {
+                n.fpsN = (UINT32)(fr >> 32);
+                n.fpsD = (UINT32)(fr & 0xFFFFFFFFu);
+            }
+
+            if(CalcSizes(n.w, n.h, NULL, NULL))
+            {
+                bool dup = false;
+                for(size_t k = 0; k < list.size(); k++)
+                {
+                    const NativeFmt& o = list[k];
+                    if(o.w == n.w && o.h == n.h && IsEqualGUID(o.subtype, n.subtype) &&
+                       fabs(FpsOf(o.fpsN, o.fpsD) - FpsOf(n.fpsN, n.fpsD)) < 0.01)
+                    { dup = true; break; }
+                }
+
+                if(!dup)
+                {
+                    list.push_back(n);
+
+                    char name[16], one[80];
+                    SubtypeName(n.subtype, name, sizeof(name));
+                    FormatDesc(one, sizeof(one), n.w, n.h, name, n.fpsN, n.fpsD, 0);
+                    if(!text.empty()) text += ";";
+                    text += one;
+                }
+            }
+        }
+
+        t->Release();
+    }
+
+    EnterCriticalSection(&g_csFrame);
+    g_native.swap(list);
+    g_formatsText.swap(text);
+    LeaveCriticalSection(&g_csFrame);
+}
+
+// ======================================================
+// FRAME CONVERSION (YUY2 / NV12 / MJPG) -> gray + BGR
+// ======================================================
+
+static inline void PutBGR(unsigned char* o, int y, int rv, int guv, int bu)
+{
+    o[0] = clamp(y + bu);
+    o[1] = clamp(y - guv);
+    o[2] = clamp(y + rv);
+}
+
+// Devuelve false si el buffer no alcanza o el formato no se soporta.
+// gray/rgb se redimensionan a las dimensiones de `f` (o a las del JPEG).
+static bool ConvertFrame(const BYTE* src, size_t len, const CaptureFormat& f,
+                         std::vector<unsigned char>& gray,
+                         std::vector<unsigned char>& rgb,
+                         UINT32* outW, UINT32* outH, UINT32* outRgbStride)
+{
+    UINT32 w = f.width, h = f.height;
+    size_t px = 0, rgbBytes = 0;
+    if(!src || !CalcSizes(w, h, &px, &rgbBytes))
+        return false;
+
+    const bool isYUY2 = IsEqualGUID(f.subtype, MFVideoFormat_YUY2) != 0;
+    const bool isNV12 = IsEqualGUID(f.subtype, MFVideoFormat_NV12) != 0;
+    const bool isMJPG = IsEqualGUID(f.subtype, MFVideoFormat_MJPG) != 0;
+
+    if(isMJPG)
+    {
+        // Solo si el reader entrego JPEG sin decodificar (fallback).
+        int jw = 0, jh = 0, jn = 0;
+        unsigned char* img = stbi_load_from_memory(src, (int)len, &jw, &jh, &jn, 3);
+        if(!img) return false;
+
+        bool ok = (jw > 0 && jh > 0 && CalcSizes((UINT32)jw, (UINT32)jh, &px, &rgbBytes));
+        if(ok)
+        {
+            w = (UINT32)jw; h = (UINT32)jh;
+            const size_t rs = (((size_t)w * 3) + 3) & ~(size_t)3;
+            gray.resize(px);
+            rgb.assign(rgbBytes, 0);
+            for(UINT32 r = 0; r < h; r++)
+            {
+                const unsigned char* s = img + (size_t)r * w * 3;
+                unsigned char* o = &rgb[(size_t)r * rs];
+                unsigned char* g = &gray[(size_t)r * w];
+                for(UINT32 c = 0; c < w; c++, s += 3, o += 3)
+                {
+                    o[0] = s[2]; o[1] = s[1]; o[2] = s[0];
+                    g[c] = (unsigned char)((s[0] * 77 + s[1] * 150 + s[2] * 29) >> 8);
+                }
+            }
+            *outW = w; *outH = h; *outRgbStride = (UINT32)rs;
+        }
+        stbi_image_free(img);
+        return ok;
+    }
+
+    if(!isYUY2 && !isNV12) return false;
+    if((w & 1) || (h & 1)) return false;
+
+    size_t absStride = (f.stride < 0) ? (size_t)(-(long long)f.stride) : (size_t)f.stride;
+    const size_t minStride = isYUY2 ? (size_t)w * 2 : (size_t)w;
+    if(absStride < minStride) absStride = minStride;
+    const bool flip = f.stride < 0;
+
+    size_t need = isYUY2 ? absStride * h
+                         : absStride * h + absStride * (h / 2);
+    if(len < need) return false;
+
+    const size_t rs = (((size_t)w * 3) + 3) & ~(size_t)3;
+    gray.resize(px);
+    rgb.resize(rgbBytes);
+
+    for(UINT32 r = 0; r < h; r++)
+    {
+        const UINT32 sr = flip ? (h - 1 - r) : r;
+        unsigned char* g = &gray[(size_t)r * w];
+        unsigned char* o = &rgb[(size_t)r * rs];
+
+        if(isYUY2)
+        {
+            const BYTE* row = src + (size_t)sr * absStride;
+            for(UINT32 c = 0; c < w; c += 2)
+            {
+                const int y0 = row[c * 2];
+                const int u  = row[c * 2 + 1] - 128;
+                const int y1 = row[c * 2 + 2];
+                const int v  = row[c * 2 + 3] - 128;
+                const int rv = (1436 * v) >> 10;
+                const int gu = (352 * u + 731 * v) >> 10;
+                const int bu = (1814 * u) >> 10;
+                g[c] = (unsigned char)y0;
+                g[c + 1] = (unsigned char)y1;
+                PutBGR(o + c * 3,     y0, rv, gu, bu);
+                PutBGR(o + c * 3 + 3, y1, rv, gu, bu);
+            }
+        }
+        else // NV12
+        {
+            const BYTE* yrow = src + (size_t)sr * absStride;
+            const BYTE* uv   = src + absStride * h + (size_t)(sr / 2) * absStride;
+            for(UINT32 c = 0; c < w; c++)
+            {
+                const int y = yrow[c];
+                const int u = uv[c & ~1u] - 128;
+                const int v = uv[(c & ~1u) + 1] - 128;
+                g[c] = (unsigned char)y;
+                PutBGR(o + c * 3, y, (1436 * v) >> 10,
+                       (352 * u + 731 * v) >> 10, (1814 * u) >> 10);
+            }
+        }
+    }
+
+    *outW = w; *outH = h; *outRgbStride = (UINT32)rs;
+    return true;
+}
 
 // ======================================================
 // CAMERA
@@ -284,9 +627,9 @@ HRESULT InitCamera(int deviceIndex)
         goto cleanup;
     }
 
-    /* Fallback de formato: YUY2 primero (lo que convierte el FrameThread),
-       luego NV12/MJPG, y si nada se puede fijar, dejar el formato nativo
-       del dispositivo (el reader elige). */
+    /* Formato por defecto: YUY2 primero, luego NV12/MJPG; si nada se puede
+       fijar, queda el nativo del dispositivo. El tamano/fps lo elige el
+       reader; despues se LEE el formato efectivo (ya no se asume 640x480). */
     {
         static const GUID formats[] =
         {
@@ -324,6 +667,42 @@ HRESULT InitCamera(int deviceIndex)
 
         if(!set)
             Log("SetCurrentMediaType: usando formato nativo del dispositivo");
+
+        hr = S_OK;
+
+        CaptureFormat eff;
+        if(!ReadEffectiveFormat(g_pReader, &eff))
+        {
+            hr = E_FAIL;
+            g_visionState = VISION_STATE_NO_CAMERA;
+            goto cleanup;
+        }
+
+        if(!IsEqualGUID(eff.subtype, MFVideoFormat_YUY2) &&
+           !IsEqualGUID(eff.subtype, MFVideoFormat_NV12) &&
+           !IsEqualGUID(eff.subtype, MFVideoFormat_MJPG))
+        {
+            Log("Formato de camara no soportado (se esperaba YUY2/NV12/MJPG)");
+            hr = MF_E_INVALIDMEDIATYPE;
+            g_visionState = VISION_STATE_NO_CAMERA;
+            goto cleanup;
+        }
+
+        EnterCriticalSection(&g_csFrame);
+        g_captureFormat = eff;
+        g_latest.gray.clear();
+        g_latest.rgb.clear();
+        g_latest.width = g_latest.height = g_latest.rgbStride = 0;
+        LeaveCriticalSection(&g_csFrame);
+
+        BuildNativeCache(g_pReader);
+
+        char msg[96];
+        FormatDesc(msg, sizeof(msg), eff.width, eff.height, eff.subtypeName,
+                   eff.fpsNumerator, eff.fpsDenominator, eff.stride);
+        char full[160];
+        snprintf(full, sizeof(full), "Formato efectivo: %s", msg);
+        Log(full);
     }
 
     Log("Camera OK");
@@ -365,6 +744,56 @@ cleanup:
 }
 
 // ======================================================
+// WORKER THREADS (start / stop)
+// ======================================================
+
+// (Re)crea los threads que falten y deja g_running = 1.
+static bool ResumeWorkers(void)
+{
+    // un handle ya terminado se recicla
+    if(hFrameThread && WaitForSingleObject(hFrameThread, 0) == WAIT_OBJECT_0)
+    { CloseHandle(hFrameThread); hFrameThread = NULL; }
+    if(hDecodeThread && WaitForSingleObject(hDecodeThread, 0) == WAIT_OBJECT_0)
+    { CloseHandle(hDecodeThread); hDecodeThread = NULL; }
+
+    g_running = 1;
+
+    if(!hFrameThread)
+    {
+        hFrameThread = (HANDLE)_beginthreadex(NULL, 0, FrameThread, NULL, 0, NULL);
+        if(!hFrameThread) return false;
+    }
+    if(!hDecodeThread)
+    {
+        hDecodeThread = (HANDLE)_beginthreadex(NULL, 0, DecodeThread, NULL, 0, NULL);
+        if(!hDecodeThread) return false;
+    }
+    return true;
+}
+
+// Pide parada y ESPERA a los dos threads. true = ambos terminaron (sus
+// handles quedan en NULL). false = alguno sigue vivo tras el timeout.
+static bool StopWorkers(DWORD timeoutMs)
+{
+    g_running = 0;
+    bool ok = true;
+
+    if(hFrameThread)
+    {
+        if(WaitForSingleObject(hFrameThread, timeoutMs) == WAIT_OBJECT_0)
+        { CloseHandle(hFrameThread); hFrameThread = NULL; }
+        else ok = false;
+    }
+    if(hDecodeThread)
+    {
+        if(WaitForSingleObject(hDecodeThread, timeoutMs) == WAIT_OBJECT_0)
+        { CloseHandle(hDecodeThread); hDecodeThread = NULL; }
+        else ok = false;
+    }
+    return ok;
+}
+
+// ======================================================
 // INIT
 // ======================================================
 
@@ -401,22 +830,12 @@ int Vision_Init(int deviceIndex)
 
     // limpiar estado previo
     g_frameReady = 0;
-    g_useA = 1;
 
     g_hasNewCode = 0;
     g_hasBox = 0;
     g_boxTTL = 0;
 
-    hFrameThread = (HANDLE)_beginthreadex(NULL, 0, FrameThread, NULL, 0, NULL);
-    if(!hFrameThread)
-    {
-        g_running = 0;
-        Vision_Stop();
-        return 0;
-    }
-
-    hDecodeThread = (HANDLE)_beginthreadex(NULL, 0, DecodeThread, NULL, 0, NULL);
-    if(!hDecodeThread)
+    if(!ResumeWorkers())
     {
         g_running = 0;
         Vision_Stop();
@@ -507,48 +926,47 @@ void Vision_Stop()
 
     g_initialized = 0;
 
-    // 1) detener ejecución global
-    g_running = 0;
     g_visionState = VISION_STATE_STOPPED;
 
-    // 2) esperar threads ANTES de liberar recursos compartidos
-    if(hFrameThread)
-    {
-        WaitForSingleObject(hFrameThread, 2000);
-        CloseHandle(hFrameThread);
-        hFrameThread = NULL;
-    }
+    // 1+2) detener y ESPERAR ambos threads antes de liberar nada compartido
+    bool joined = StopWorkers(5000);
 
-    if(hDecodeThread)
+    if(!joined)
     {
-        WaitForSingleObject(hDecodeThread, 2000);
-        CloseHandle(hDecodeThread);
-        hDecodeThread = NULL;
+        // un thread no termino (camara colgada en ReadSample): liberar el
+        // reader o apagar MF con la lectura en vuelo seria use-after-free.
+        // Se pierde el reader a proposito (fuga acotada) y se deja rastro.
+        Log("STOP: un thread no termino en 5 s; reader y MF no se liberan");
+        if(hFrameThread)  { CloseHandle(hFrameThread);  hFrameThread = NULL; }
+        if(hDecodeThread) { CloseHandle(hDecodeThread); hDecodeThread = NULL; }
     }
 
     // 3) liberar preview (GDI) de forma segura
     EnterCriticalSection(&g_csFrame);
 
     if(g_hdc)
-{
-    if(g_hPreview)
-        ReleaseDC(g_hPreview, g_hdc);
+    {
+        if(g_hPreview)
+            ReleaseDC(g_hPreview, g_hdc);
 
-    g_hdc = NULL;
-}
+        g_hdc = NULL;
+    }
 
     g_hPreview = NULL;
 
-    LeaveCriticalSection(&g_csFrame);
-
-    // 4) liberar Media Foundation reader (ya sin threads activos)
-    EnterCriticalSection(&g_csFrame);
-
+    // 4) reader + buffers dinamicos (ya sin threads activos)
     if(g_pReader)
     {
-        g_pReader->Release();
+        if(joined) g_pReader->Release();
         g_pReader = NULL;
     }
+
+    g_latest.gray.clear();  g_latest.gray.shrink_to_fit();
+    g_latest.rgb.clear();   g_latest.rgb.shrink_to_fit();
+    g_latest.width = g_latest.height = g_latest.rgbStride = 0;
+    g_native.clear();
+    g_formatsText.clear();
+    ZeroMemory(&g_captureFormat, sizeof(g_captureFormat));
 
     LeaveCriticalSection(&g_csFrame);
 
@@ -573,8 +991,11 @@ void Vision_Stop()
     LeaveCriticalSection(&g_csResult);
 
     // 6) shutdown Media Foundation + COM
-    MFShutdown();
-    CoUninitialize();
+    if(joined)
+    {
+        MFShutdown();
+        CoUninitialize();
+    }
 
     // las secciones criticas NO se borran: siguen vivas para llamadas
     // posteriores (timer del app) aunque el engine quede detenido
@@ -609,18 +1030,8 @@ void Vision_SetPreviewWindow(HWND hWnd)
 
     LeaveCriticalSection(&g_csFrame);
 
-    // configurar bitmap solo si hay ventana válida
-    if(g_hPreview)
-    {
-        ZeroMemory(&g_bmi, sizeof(g_bmi));
-
-        g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        g_bmi.bmiHeader.biWidth = 640;
-        g_bmi.bmiHeader.biHeight = -480;
-        g_bmi.bmiHeader.biPlanes = 1;
-        g_bmi.bmiHeader.biBitCount = 24;
-        g_bmi.bmiHeader.biCompression = BI_RGB;
-    }
+    // El BITMAPINFO ya no es global: FrameThread lo arma por frame con las
+    // dimensiones reales, asi un cambio de formato no deja datos viejos.
 }
 // ======================================================
 // GET QR
@@ -655,47 +1066,26 @@ int Vision_SaveSnapshot(const char* filename)
 {
     if(!filename) return 0;
 
-    FILE* f = fopen(filename, "wb");
-    if(!f) return 0;
+    EnsureCS();
 
-    const int w = 640;
-    const int h = 480;
-    const int size = w * h * 3;
+    // copiar el frame BAJO el lock, escribir el BMP FUERA del lock
+    std::vector<unsigned char> copy;
+    UINT32 w = 0, h = 0, rs = 0;
 
-    unsigned char* buffer = (unsigned char*)malloc(size);
-    if(!buffer)
+    EnterCriticalSection(&g_csFrame);
+    if(!g_latest.rgb.empty() && g_latest.width && g_latest.height)
     {
-        fclose(f);
-        return 0;
+        copy = g_latest.rgb;
+        w = g_latest.width;
+        h = g_latest.height;
+        rs = g_latest.rgbStride;
     }
+    LeaveCriticalSection(&g_csFrame);
 
-    memcpy(buffer, g_rgbBuffer, size);
+    if(copy.empty())
+        return 0;                       // todavia no llego ningun frame
 
-    BITMAPFILEHEADER bfh;
-    BITMAPINFOHEADER bih;
-
-    ZeroMemory(&bfh, sizeof(bfh));
-    ZeroMemory(&bih, sizeof(bih));
-
-    bfh.bfType = 0x4D42;
-    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-    bfh.bfSize = bfh.bfOffBits + size;
-
-    bih.biSize = sizeof(BITMAPINFOHEADER);
-    bih.biWidth = w;
-    bih.biHeight = -h;
-    bih.biPlanes = 1;
-    bih.biBitCount = 24;
-    bih.biCompression = BI_RGB;
-
-    fwrite(&bfh, sizeof(bfh), 1, f);
-    fwrite(&bih, sizeof(bih), 1, f);
-    fwrite(buffer, size, 1, f);
-
-    fclose(f);
-    free(buffer);
-
-    return 1;
+    return SaveFrameBMP(filename, &copy[0], (int)w, (int)h, (int)rs);
 }
 
 
@@ -705,11 +1095,15 @@ int Vision_SaveSnapshot(const char* filename)
 
 unsigned int __stdcall FrameThread(void*)
 {
-    const int width = 640;
-    const int height = 480;
-    const int expectedSize = width * height * 2;
-
     DWORD lastSnapTime = 0;
+    DWORD lastDropLog  = 0;
+
+    // buffers de trabajo propios del thread (nadie mas los lee)
+    std::vector<unsigned char> gray, rgb;
+
+    // cache de pintado del preview
+    int lastCw = -1, lastCh = -1;
+    UINT32 lastW = 0, lastH = 0;
 
     EnsureCS();
 
@@ -718,11 +1112,13 @@ unsigned int __stdcall FrameThread(void*)
         IMFSourceReader* reader;
         HDC hdc;
         HWND hwnd;
+        CaptureFormat fmt;
 
         EnterCriticalSection(&g_csFrame);
         reader = g_pReader;
         hdc    = g_hdc;
         hwnd   = g_hPreview;
+        fmt    = g_captureFormat;
         LeaveCriticalSection(&g_csFrame);
 
         if(!reader)
@@ -744,8 +1140,23 @@ unsigned int __stdcall FrameThread(void*)
             &pSample
         );
 
+        if(SUCCEEDED(hr) && (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))
+        {
+            // el reader cambio el formato en caliente: releer el efectivo
+            CaptureFormat eff;
+            if(ReadEffectiveFormat(reader, &eff))
+            {
+                EnterCriticalSection(&g_csFrame);
+                g_captureFormat = eff;
+                LeaveCriticalSection(&g_csFrame);
+                fmt = eff;
+                Log("Formato de camara cambio en caliente");
+            }
+        }
+
         if(FAILED(hr) || !pSample)
         {
+            if(pSample) pSample->Release();
             Sleep(1);
             continue;
         }
@@ -759,82 +1170,101 @@ unsigned int __stdcall FrameThread(void*)
 
             if(SUCCEEDED(pBuffer->Lock(&pData, &maxLen, &curLen)))
             {
-                if(curLen >= expectedSize)
+                UINT32 fw = 0, fh = 0, rowStride = 0;
+
+                if(ConvertFrame(pData, curLen, fmt, gray, rgb, &fw, &fh, &rowStride))
                 {
+                    // ===== publicar (copia bajo lock) =====
                     EnterCriticalSection(&g_csFrame);
 
-                    unsigned char* dst = g_useA ? g_frameA : g_frameB;
+                    g_latest.gray = gray;
+                    g_latest.rgb = rgb;
+                    g_latest.width = fw;
+                    g_latest.height = fh;
+                    g_latest.rgbStride = rowStride;
+                    g_latest.stride = fmt.stride;
 
-                    for(int i=0,j=0;j<width*height;i+=2,j++)
-                        dst[j] = pData[i];
-
-                    MemoryBarrier();
-
-                    g_useA = !g_useA;
-
-                    // El consumidor lee g_frameIndex como 0=g_frameA / 1=g_frameB.
-                    // Se publica ya hecho el flip: ese valor es justamente el
-                    // buffer que se acabó de escribir. Publicado el valor previo
-                    // (como estaba) el decoder leia el frame anterior y el write
-                    // del ciclo siguiente caia sobre el buffer en decode.
-                    InterlockedExchange(&g_frameIndex, g_useA);
-
-                    // ✅ FIX CLAVE
                     InterlockedExchange(&g_frameReady, 1);
 
                     LeaveCriticalSection(&g_csFrame);
 
-                    // ===== RGB =====
-                    unsigned char* rgb = g_rgbBuffer;
-
-                    for(int i=0,j=0;i+3<expectedSize;i+=4,j+=6)
+                    // ===== preview (aspect ratio conservado) =====
+                    if(hdc && hwnd && IsWindow(hwnd))
                     {
-                        int y0 = pData[i];
-                        int u  = pData[i+1]-128;
-                        int y1 = pData[i+2];
-                        int v  = pData[i+3]-128;
+                        RECT rc;
+                        GetClientRect(hwnd, &rc);
+                        const int cw = rc.right - rc.left;
+                        const int ch = rc.bottom - rc.top;
 
-                        rgb[j+2] = clamp(y0 + (int)(1.402*v));
-                        rgb[j+1] = clamp(y0 - (int)(0.344*u + 0.714*v));
-                        rgb[j]   = clamp(y0 + (int)(1.772*u));
-
-                        rgb[j+5] = clamp(y1 + (int)(1.402*v));
-                        rgb[j+4] = clamp(y1 - (int)(0.344*u + 0.714*v));
-                        rgb[j+3] = clamp(y1 + (int)(1.772*u));
-                    }
-
-                    if(hdc && hwnd)
-                    {
-                        StretchDIBits(
-                            hdc,
-                            0,0,width,height,
-                            0,0,width,height,
-                            rgb,
-                            &g_bmi,
-                            DIB_RGB_COLORS,
-                            SRCCOPY
-                        );
-
-                        EnterCriticalSection(&g_csResult);
-
-                        int hasBox = g_hasBox;
-                        int x=g_boxX,y=g_boxY,w=g_boxW,h=g_boxH;
-
-                        if(g_boxTTL>0) g_boxTTL--;
-                        else g_hasBox=0;
-
-                        LeaveCriticalSection(&g_csResult);
-
-                        if(hasBox)
+                        if(cw > 0 && ch > 0)
                         {
-                            HPEN pen = CreatePen(PS_SOLID,3,RGB(0,255,0));
-                            HGDIOBJ oldPen = SelectObject(hdc,pen);
-                            SelectObject(hdc,GetStockObject(NULL_BRUSH));
+                            double sc = (double)cw / fw;
+                            const double sch = (double)ch / fh;
+                            if(sch < sc) sc = sch;
 
-                            Rectangle(hdc,x,y,x+w,y+h);
+                            int dw = (int)(fw * sc);
+                            int dh = (int)(fh * sc);
+                            if(dw < 1) dw = 1;
+                            if(dh < 1) dh = 1;
+                            const int dx = (cw - dw) / 2;
+                            const int dy = (ch - dh) / 2;
 
-                            SelectObject(hdc,oldPen);
-                            DeleteObject(pen);
+                            if(cw != lastCw || ch != lastCh || fw != lastW || fh != lastH)
+                            {
+                                PatBlt(hdc, 0, 0, cw, ch, BLACKNESS);
+                                lastCw = cw; lastCh = ch; lastW = fw; lastH = fh;
+                            }
+
+                            BITMAPINFO bmi;
+                            ZeroMemory(&bmi, sizeof(bmi));
+                            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                            bmi.bmiHeader.biWidth = (LONG)fw;
+                            bmi.bmiHeader.biHeight = -(LONG)fh;
+                            bmi.bmiHeader.biPlanes = 1;
+                            bmi.bmiHeader.biBitCount = 24;
+                            bmi.bmiHeader.biCompression = BI_RGB;
+
+                            SetStretchBltMode(hdc, (dw < (int)fw) ? HALFTONE : COLORONCOLOR);
+                            SetBrushOrgEx(hdc, 0, 0, NULL);
+
+                            StretchDIBits(
+                                hdc,
+                                dx, dy, dw, dh,
+                                0, 0, (int)fw, (int)fh,
+                                &rgb[0],
+                                &bmi,
+                                DIB_RGB_COLORS,
+                                SRCCOPY
+                            );
+
+                            EnterCriticalSection(&g_csResult);
+
+                            int hasBox = g_hasBox;
+                            int x=g_boxX,y=g_boxY,w=g_boxW,h=g_boxH;
+
+                            if(g_boxTTL>0) g_boxTTL--;
+                            else g_hasBox=0;
+
+                            LeaveCriticalSection(&g_csResult);
+
+                            if(hasBox)
+                            {
+                                // coordenadas del frame -> coordenadas del preview
+                                const int rx = dx + (int)((double)x * dw / fw);
+                                const int ry = dy + (int)((double)y * dh / fh);
+                                const int rw = (int)((double)w * dw / fw);
+                                const int rh = (int)((double)h * dh / fh);
+
+                                HPEN pen = CreatePen(PS_SOLID,3,RGB(0,255,0));
+                                HGDIOBJ oldPen = SelectObject(hdc,pen);
+                                HGDIOBJ oldBrush = SelectObject(hdc,GetStockObject(NULL_BRUSH));
+
+                                Rectangle(hdc,rx,ry,rx+rw,ry+rh);
+
+                                SelectObject(hdc,oldBrush);
+                                SelectObject(hdc,oldPen);
+                                DeleteObject(pen);
+                            }
                         }
                     }
 
@@ -846,6 +1276,23 @@ unsigned int __stdcall FrameThread(void*)
                             Vision_SaveSnapshot("debug_frame.bmp");
                             lastSnapTime=now;
                         }
+                    }
+                }
+                else
+                {
+                    // antes se descartaba en silencio: ahora queda en el log
+                    // (como mucho una linea cada 5 s)
+                    DWORD now = GetTickCount();
+                    if(now - lastDropLog > 5000)
+                    {
+                        char msg[200];
+                        snprintf(msg, sizeof(msg),
+                                 "Frame descartado: %ux%u %s stride=%ld len=%lu",
+                                 (unsigned)fmt.width, (unsigned)fmt.height,
+                                 fmt.subtypeName, (long)fmt.stride,
+                                 (unsigned long)curLen);
+                        Log(msg);
+                        lastDropLog = now;
                     }
                 }
 
@@ -915,14 +1362,15 @@ unsigned int __stdcall DecodeThread(void*)
 {
     ZXing::ReaderOptions opts = MakeReaderOptions();
 
-    const int width = 640;
-    const int height = 480;
+    // copia privada del frame: se lee fuera del lock sin que FrameThread
+    // (ni un cambio de formato) la pise o la libere
+    std::vector<unsigned char> local;
+    int width = 0, height = 0;
 
     EnsureCS();
 
     while(g_running)
     {
-        unsigned char* frame = NULL;
 
         // lectura atómica correcta
         if(InterlockedCompareExchange(&g_frameReady, 0, 0) == 0)
@@ -933,15 +1381,22 @@ unsigned int __stdcall DecodeThread(void*)
 
         EnterCriticalSection(&g_csFrame);
 
-        LONG idx = g_frameIndex;
-        frame = (idx == 0) ? g_frameA : g_frameB;
+        bool have = false;
+        if(g_latest.width && g_latest.height &&
+           g_latest.gray.size() == (size_t)g_latest.width * g_latest.height)
+        {
+            local = g_latest.gray;
+            width = (int)g_latest.width;
+            height = (int)g_latest.height;
+            have = true;
+        }
 
         // consumir frame
         InterlockedExchange(&g_frameReady, 0);
 
         LeaveCriticalSection(&g_csFrame);
 
-        if(!frame)
+        if(!have)
         {
             Sleep(2);
             continue;
@@ -956,7 +1411,7 @@ unsigned int __stdcall DecodeThread(void*)
         try
         {
             // el FrameThread deja solo los bytes Y (8 bit) en el buffer
-            ZXing::ImageView img(frame, width, height,
+            ZXing::ImageView img(&local[0], width, height,
                                  ZXing::ImageFormat::Lum, width);
 
             ZXing::Barcodes results = ZXing::ReadBarcodes(img, opts);
@@ -1000,6 +1455,7 @@ unsigned int __stdcall DecodeThread(void*)
 
                     std::string fmt = DisplayType(bc);
                     strncpy(btype, fmt.c_str(), sizeof(btype)-1);
+                    btype[sizeof(btype)-1] = 0;
                 }
             }
         }
@@ -1048,7 +1504,7 @@ unsigned int __stdcall DecodeThread(void*)
                     strcpy(g_lastPublished, bdata);
 
                     InterlockedIncrement(&g_stPublished);
-                    _beginthreadex(NULL,0,BeepThread,NULL,0,NULL);
+                    StartBeep();
                     g_candidateCount = 0;
                 }
             }
@@ -1167,7 +1623,7 @@ int Vision_DecodeFile(const char* path)
                 InterlockedIncrement(&g_stPublished);
                 LeaveCriticalSection(&g_csResult);
 
-                _beginthreadex(NULL, 0, BeepThread, NULL, 0, NULL);
+                StartBeep();
 
                 ret = 1;
                 break;
@@ -1236,4 +1692,228 @@ int Vision_GetState()
         return VISION_STATE_STOPPED;
 
     return VISION_STATE_RUNNING;
+}
+
+
+// ======================================================
+// CAMERA FORMAT API
+// ======================================================
+
+// Formato EFECTIVO actual: "ANCHOxALTO|FORMATO|FPS|STRIDE"
+extern "C" __declspec(dllexport)
+const char* Vision_GetCameraInfo()
+{
+    static char out[96];
+
+    EnsureCS();
+
+    EnterCriticalSection(&g_csFrame);
+
+    if(!g_pReader || g_captureFormat.width == 0)
+    {
+        LeaveCriticalSection(&g_csFrame);
+        return "NO CAMERA";
+    }
+
+    FormatDesc(out, sizeof(out), g_captureFormat.width, g_captureFormat.height,
+               g_captureFormat.subtypeName, g_captureFormat.fpsNumerator,
+               g_captureFormat.fpsDenominator, g_captureFormat.stride);
+
+    LeaveCriticalSection(&g_csFrame);
+
+    return out;
+}
+
+// Formatos NATIVOS de la camara, separados por ';' y sin repetidos.
+// Cada entrada es un descriptor valido para Vision_SetCameraFormat().
+extern "C" __declspec(dllexport)
+const char* Vision_GetCameraFormats()
+{
+    static std::string out;
+
+    EnsureCS();
+
+    EnterCriticalSection(&g_csFrame);
+    if(!g_pReader)
+        out = "NO CAMERA";
+    else if(g_formatsText.empty())
+        out = "NONE";
+    else
+        out = g_formatsText;
+    LeaveCriticalSection(&g_csFrame);
+
+    return out.c_str();
+}
+
+// Aplica un formato de la lista de Vision_GetCameraFormats().
+// Descriptor: "1280x720|MJPG|30.00|0" (el stride se ignora; el fps es
+// opcional: "1280x720|MJPG" toma el primero que coincida).
+// Retorna:  1 = aplicado (ver Vision_GetCameraInfo para el efectivo)
+//           0 = motor sin camara iniciada
+//          -1 = descriptor invalido
+//          -2 = el formato no esta entre los nativos de la camara
+//          -3 = la camara rechazo el cambio (se restauro el anterior)
+//          -4 = los threads no se detuvieron a tiempo (no se cambio nada)
+extern "C" __declspec(dllexport)
+int Vision_SetCameraFormat(const char* descriptor)
+{
+    if(!descriptor) return -1;
+
+    EnsureCS();
+
+    // ---- 1) parsear y validar ----
+    unsigned w = 0, h = 0;
+    char name[16] = {0};
+    double fps = 0.0;
+    long strideIgnored = 0;
+
+    int n = sscanf(descriptor, " %ux%u |%15[^|]|%lf|%ld",
+                   &w, &h, name, &fps, &strideIgnored);
+    if(n < 3 || !CalcSizes(w, h, NULL, NULL))
+        return -1;
+    if(n < 4) fps = 0.0;
+
+    for(char* p = name; *p; ++p)
+        if(*p >= 'a' && *p <= 'z') *p = (char)(*p - 32);
+
+    // ---- 2) buscar coincidencia real en los nativos (cache) ----
+    NativeFmt match;
+    bool found = false;
+
+    EnterCriticalSection(&g_csFrame);
+    bool hasReader = (g_pReader != NULL) && g_initialized;
+    if(hasReader)
+    {
+        for(size_t i = 0; i < g_native.size() && !found; i++)
+        {
+            const NativeFmt& c = g_native[i];
+            char cn[16];
+            SubtypeName(c.subtype, cn, sizeof(cn));
+            if(c.w != w || c.h != h || strcmp(cn, name) != 0) continue;
+            if(fps > 0.0 && fabs(FpsOf(c.fpsN, c.fpsD) - fps) > 0.05) continue;
+            match = c;
+            found = true;
+        }
+    }
+    LeaveCriticalSection(&g_csFrame);
+
+    if(!hasReader) return 0;
+    if(!found)     return -2;
+
+    // ---- 3) parar threads (esperando) ----
+    if(!StopWorkers(5000))
+    {
+        Log("SetCameraFormat: los threads no se detuvieron; sin cambios");
+        ResumeWorkers();            // vuelve a levantar los que hayan salido
+        return -4;
+    }
+
+    int result = -3;
+
+    EnterCriticalSection(&g_csFrame);
+
+    IMFSourceReader* reader = g_pReader;
+
+    if(reader)
+    {
+        // guardar el tipo actual para poder restaurarlo
+        IMFMediaType* prev = NULL;
+        if(FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &prev)))
+            prev = NULL;
+
+        // El descriptor elegido debe respetar también el subtipo solicitado.
+        // En particular, no convertir silenciosamente una selección MJPG en
+        // YUY2: la UI debe poder confirmar el formato efectivo al usuario.
+        GUID tries[1];
+        int nt = 1;
+        tries[0] = match.subtype;
+
+        CaptureFormat eff;
+        bool applied = false;
+
+        for(int i = 0; i < nt && !applied; i++)
+        {
+            IMFMediaType* t = NULL;
+            if(FAILED(MFCreateMediaType(&t))) break;
+
+            t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            t->SetGUID(MF_MT_SUBTYPE, tries[i]);
+            t->SetUINT64(MF_MT_FRAME_SIZE, ((UINT64)match.w << 32) | match.h);
+            if(match.fpsN && match.fpsD)
+                t->SetUINT64(MF_MT_FRAME_RATE, ((UINT64)match.fpsN << 32) | match.fpsD);
+
+            HRESULT hr = reader->SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, t);
+            t->Release();
+
+            if(FAILED(hr))
+            {
+                LogHR("SetCurrentMediaType(formato pedido)", hr);
+                continue;
+            }
+
+            // releer lo efectivamente aceptado
+            if(ReadEffectiveFormat(reader, &eff))
+                applied = true;
+        }
+
+        if(applied)
+        {
+            g_captureFormat = eff;
+            result = 1;
+        }
+        else if(prev)
+        {
+            // restaurar la configuracion anterior
+            HRESULT hr = reader->SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, prev);
+            if(FAILED(hr)) LogHR("SetCurrentMediaType(restaurar)", hr);
+
+            CaptureFormat back;
+            if(ReadEffectiveFormat(reader, &back))
+                g_captureFormat = back;
+        }
+
+        if(prev) prev->Release();
+
+        // buffers nuevos con las dimensiones del formato vigente: el frame
+        // publicado era del formato viejo, se descarta
+        g_latest.gray.clear();
+        g_latest.rgb.clear();
+        g_latest.width = g_latest.height = g_latest.rgbStride = 0;
+    }
+
+    LeaveCriticalSection(&g_csFrame);
+
+    // estado de deteccion limpio para el formato nuevo
+    EnterCriticalSection(&g_csResult);
+    g_hasBox = 0;
+    g_boxTTL = 0;
+    g_candidateCode[0] = 0;
+    g_candidateCount = 0;
+    LeaveCriticalSection(&g_csResult);
+    InterlockedExchange(&g_frameReady, 0);
+
+    // ---- 4) reiniciar threads ----
+    if(!ResumeWorkers())
+    {
+        Log("SetCameraFormat: no se pudieron reiniciar los threads");
+        g_running = 0;
+        return -3;
+    }
+
+    if(result == 1)
+    {
+        char msg[160];
+        EnterCriticalSection(&g_csFrame);
+        FormatDesc(msg, sizeof(msg) - 24, g_captureFormat.width, g_captureFormat.height,
+                   g_captureFormat.subtypeName, g_captureFormat.fpsNumerator,
+                   g_captureFormat.fpsDenominator, g_captureFormat.stride);
+        LeaveCriticalSection(&g_csFrame);
+        char full[200];
+        snprintf(full, sizeof(full), "Formato aplicado: %s", msg);
+        Log(full);
+    }
+
+    return result;
 }
